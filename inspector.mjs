@@ -214,7 +214,7 @@ const background = { key: 'bg', calls: [], renders: [] }
 const notes = []
 let selected = 0
 let showBackground = false
-let sortBy = 'duration'
+let sortBy = 'start'
 let dumpSeq = 0
 const dumpFiles = new Map() // dump id -> context JSON file
 
