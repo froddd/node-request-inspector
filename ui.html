@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request inspector</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --text: #1c2026; --muted: #69717d; --border: #e2e5ea; --hover: #f0f2f5;
+    --selected: #e6efff; --accent: #2f6fe4; --bar: #4f8cf0; --bar-pending: #a9c4f5;
+    --ok: #1f8a4c; --warn: #b26b00; --bad: #c9302c;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --panel: #1b1f26; --text: #e3e6eb; --muted: #8b93a0; --border: #2b313b; --hover: #222833;
+      --selected: #1f2f4d; --accent: #6ea1ff; --bar: #5b93f2; --bar-pending: #2f4b7a;
+      --ok: #4cc584; --warn: #e0a440; --bad: #ff6b66;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, sans-serif; display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; }
+  .conn { font-size: 13px; color: var(--muted); }
+  .conn::before { content: '●'; margin-right: 6px; }
+  .conn.ok::before { color: var(--ok); } .conn.bad::before { color: var(--bad); } .conn.wait::before { color: var(--warn); }
+  header .spacer { flex: 1; }
+  header label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  input[type=search] { font: inherit; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); min-width: 0; }
+  button.btn { font: inherit; font-size: 13px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  button.btn:hover { background: var(--hover); }
+
+  main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; min-height: 0; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; grid-template-rows: 40vh 1fr; } }
+  #list { overflow: auto; border-right: 1px solid var(--border); background: var(--panel); }
+  #list .item { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 8px; width: 100%; text-align: left; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--border); background: none; color: inherit; font: inherit; cursor: pointer; }
+  #list .item:hover { background: var(--hover); }
+  #list .item.selected { background: var(--selected); }
+  #list .url { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #list .meta { grid-column: 2 / 4; font-size: 12px; color: var(--muted); }
+  #list .empty { padding: 16px; color: var(--muted); }
+  .status { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+  .ms { font-family: var(--mono); font-size: 12.5px; text-align: right; white-space: nowrap; }
+  .good { color: var(--ok); } .slow { color: var(--warn); } .verybad { color: var(--bad); } .pending { color: var(--muted); }
+
+  #detail { overflow: auto; padding: 16px 20px 40px; min-width: 0; }
+  #detail .placeholder { color: var(--muted); margin-top: 40px; text-align: center; }
+  .title { font-family: var(--mono); font-size: 15px; word-break: break-all; margin: 0 0 12px; }
+  .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; min-width: 110px; }
+  .stat .label { font-size: 12px; color: var(--muted); }
+  .stat .value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 22px 0 8px; }
+
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; table-layout: fixed; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+  th { font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; user-select: none; white-space: nowrap; }
+  th.sorted::after { content: attr(data-dir); margin-left: 4px; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: var(--hover); }
+  td.url { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.url .host { color: var(--muted); }
+  td.err { color: var(--bad); font-size: 12px; white-space: normal; }
+  .dup { display: inline-block; font-family: system-ui, sans-serif; font-size: 11px; font-weight: 600; color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; margin-right: 6px; cursor: help; }
+  #list .meta .dupcount { color: var(--warn); }
+  .track { position: relative; height: 12px; background: var(--hover); border-radius: 3px; }
+  .bar { position: absolute; top: 0; bottom: 0; background: var(--bar); border-radius: 3px; min-width: 2px; }
+  .bar.pending { background: var(--bar-pending); }
+  .bar.failed { background: var(--bad); }
+
+  details.template { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
+  details.template > summary { padding: 10px 12px; cursor: pointer; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  details.template > summary .view { font-family: var(--mono); font-weight: 600; }
+  details.template > summary .muted { color: var(--muted); font-size: 12.5px; }
+  details.template > summary a { margin-left: auto; font-size: 12.5px; color: var(--accent); }
+  .template-body { border-top: 1px solid var(--border); padding: 10px 12px; }
+  .template-body input[type=search] { width: 100%; max-width: 360px; margin-bottom: 8px; }
+  .tree { font-family: var(--mono); font-size: 12.5px; }
+  .tree details > summary { cursor: pointer; list-style: none; padding: 1px 0; }
+  .tree details > summary::before { content: '▸'; display: inline-block; width: 14px; color: var(--muted); }
+  .tree details[open] > summary::before { content: '▾'; }
+  .tree .children { padding-left: 16px; border-left: 1px dotted var(--border); margin-left: 5px; }
+  .tree .leaf { padding: 1px 0 1px 14px; word-break: break-word; }
+  .tree .k { color: var(--accent); }
+  .tree .info { color: var(--muted); }
+  .tree .string { color: var(--ok); } .tree .number, .tree .boolean { color: var(--warn); } .tree .null { color: var(--muted); }
+  .notes { font-size: 12px; color: var(--muted); font-family: var(--mono); margin-top: 28px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Request inspector</h1>
+  <span id="conn" class="conn wait">connecting…</span>
+  <span class="spacer"></span>
+  <input id="filter" type="search" placeholder="Filter requests by URL" aria-label="Filter requests by URL">
+  <label><input id="follow" type="checkbox" checked> Follow latest</label>
+  <button id="clear" class="btn">Clear</button>
+</header>
+<main>
+  <nav id="list"></nav>
+  <section id="detail"></section>
+</main>
+<script>
+  const $ = id => document.getElementById(id)
+  const h = (tag, props = {}, ...children) => {
+    const el = document.createElement(tag)
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'class') el.className = v
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+      else if (k === 'style') Object.assign(el.style, v)
+      else el.setAttribute(k, v)
+    }
+    for (const c of children.flat()) if (c != null && c !== false) el.append(c)
+    return el
+  }
+
+  let state = null
+  let selectedKey = null
+  let sort = { col: 'duration', dir: -1 }
+  let templatesSig = null
+  const contextCache = new Map()
+
+  const duration = x => (x.end ?? Date.now()) - x.start
+  const msClass = ms => (ms > 1000 ? 'verybad' : ms > 300 ? 'slow' : 'good')
+  const fmtMs = ms => `${Math.round(ms).toLocaleString('en-GB')} ms`
+  const statusClass = s => (s == null ? 'pending' : s >= 400 ? 'verybad' : 'good')
+  const allRequests = () => (state ? state.history : [])
+  const findRequest = key => (key === 'bg' ? state?.background : allRequests().find(r => r.key === key))
+
+  function wallTime(calls) {
+    const iv = calls.map(x => [x.start, x.end ?? Date.now()]).sort((a, b) => a[0] - b[0])
+    let total = 0, cur = null
+    for (const [s, e] of iv) {
+      if (!cur || s > cur[1]) { if (cur) total += cur[1] - cur[0]; cur = [s, e] } else cur[1] = Math.max(cur[1], e)
+    }
+    return cur ? total + cur[1] - cur[0] : 0
+  }
+
+  // Calls whose method + full URL were already called earlier in the same request: key -> { n, of, firstStart }
+  function repeats(calls) {
+    const sig = x => `${x.method} ${x.url}`
+    const counts = new Map()
+    for (const x of calls) counts.set(sig(x), (counts.get(sig(x)) ?? 0) + 1)
+    const seen = new Map()
+    const out = new Map()
+    for (const x of [...calls].sort((a, b) => a.start - b.start)) {
+      const first = seen.get(sig(x))
+      if (first) {
+        first.n++
+        out.set(x.key, { n: first.n, of: counts.get(sig(x)), firstStart: first.start })
+      } else seen.set(sig(x), { n: 1, start: x.start })
+    }
+    return out
+  }
+
+  // ---- list
+  function visibleRequests() {
+    const q = $('filter').value.trim().toLowerCase()
+    return allRequests().filter(r => !q || r.url.toLowerCase().includes(q))
+  }
+
+  function renderList() {
+    const list = $('list')
+    const items = visibleRequests().map(r => {
+      const ms = r.end ? h('span', { class: `ms ${msClass(duration(r))}` }, fmtMs(duration(r))) : h('span', { class: 'ms pending' }, '…')
+      const dups = repeats(r.calls).size
+      return h('button', { class: `item${r.key === selectedKey ? ' selected' : ''}`, onclick: () => select(r.key, true) },
+        h('span', { class: `status ${statusClass(r.status)}` }, r.status ?? '…'),
+        h('span', { class: 'url', title: r.url }, `${r.method} ${r.url}`),
+        ms,
+        h('span', { class: 'meta' }, `${new Date(r.time).toLocaleTimeString('en-GB')} · ${r.calls.length} API calls · ${r.renders.length} template(s)`,
+          dups ? h('span', { class: 'dupcount' }, ` · ${dups} repeated`) : null))
+    })
+    const bg = state?.background
+    if (bg && (bg.calls.length || bg.renders.length)) {
+      items.push(h('button', { class: `item${selectedKey === 'bg' ? ' selected' : ''}`, onclick: () => select('bg', true) },
+        h('span', { class: 'status pending' }, '—'),
+        h('span', { class: 'url' }, 'Background calls'),
+        h('span', { class: 'ms pending' }, String(bg.calls.length)),
+        h('span', { class: 'meta' }, 'Not attributed to an incoming request')))
+    }
+    list.replaceChildren(...(items.length ? items : [h('div', { class: 'empty' }, state ? 'Reload a page in the app…' : 'Connecting…')]))
+  }
+
+  function select(key, manual) {
+    if (manual) $('follow').checked = key === allRequests()[0]?.key
+    if (key !== selectedKey) templatesSig = null
+    selectedKey = key
+    render()
+  }
+
+  // ---- detail
+  function stat(label, value, cls = '') {
+    return h('div', { class: 'stat' }, h('div', { class: 'label' }, label), h('div', { class: `value ${cls}` }, value))
+  }
+
+  function callsTable(req) {
+    if (!req.calls.length) return h('p', { class: 'pending' }, 'No outgoing API calls.')
+    const origin = req.start ?? Math.min(...req.calls.map(x => x.start))
+    const last = Math.max(req.end ?? 0, ...req.calls.map(x => x.end ?? Date.now()))
+    const span = Math.max(last - origin, 1)
+    const cols = [
+      ['duration', 'Duration', '90px', x => duration(x)],
+      ['start', 'Start', '70px', x => x.start],
+      ['status', 'Status', '64px', x => x.status ?? -1],
+      ['method', 'Method', '70px', x => x.method],
+      ['url', 'URL', 'auto', x => x.url],
+      ['timeline', `Timeline (0–${fmtMs(span)})`, '32%', x => x.start],
+    ]
+    const sorter = cols.find(c => c[0] === sort.col)[3]
+    const reps = repeats(req.calls)
+    const rows = [...req.calls].sort((a, b) => {
+      const va = sorter(a), vb = sorter(b)
+      return (va < vb ? -1 : va > vb ? 1 : 0) * sort.dir
+    })
+    const head = h('tr', {}, cols.map(([key, label, width]) =>
+      h('th', { style: { width }, class: sort.col === key ? 'sorted' : '', 'data-dir': sort.dir > 0 ? '▲' : '▼',
+        onclick: () => { sort = { col: key, dir: sort.col === key ? -sort.dir : key === 'duration' ? -1 : 1 }; render() } }, label)))
+    const body = rows.flatMap(x => {
+      const u = x.url.match(/^(\w+:\/\/[^/]+)(.*)$/) ?? [null, '', x.url]
+      const left = ((x.start - origin) / span) * 100
+      const width = (duration(x) / span) * 100
+      const rep = reps.get(x.key)
+      const badge = rep && h('span', { class: 'dup', title: `Same ${x.method} + URL already called at +${Math.round(rep.firstStart - origin)} ms (call ${rep.n} of ${rep.of})` }, `repeat ${rep.n}/${rep.of}`)
+      const tr = h('tr', {},
+        h('td', { class: `ms ${x.end ? msClass(duration(x)) : 'pending'}` }, x.end ? fmtMs(duration(x)) : `${Math.round(duration(x))} ms…`),
+        h('td', { class: 'ms pending' }, `+${Math.round(x.start - origin)}`),
+        h('td', { class: `status ${x.error ? 'verybad' : statusClass(x.status)}` }, x.error ? 'ERR' : x.status ?? '…'),
+        h('td', { class: 'status' }, x.method),
+        h('td', { class: 'url', title: x.url }, badge, h('span', { class: 'host' }, u[1]), u[2]),
+        h('td', {}, h('div', { class: 'track' }, h('div', {
+          class: `bar${x.error ? ' failed' : x.end ? '' : ' pending'}`,
+          style: { left: `${left}%`, width: `${Math.min(width, 100 - left)}%` },
+          title: `${fmtMs(duration(x))} from +${Math.round(x.start - origin)} ms`,
+        }))))
+      return x.error ? [tr, h('tr', {}, h('td', { colspan: 6, class: 'err' }, `↳ ${x.error}`))] : [tr]
+    })
+    return h('table', {}, h('thead', {}, head), h('tbody', {}, body))
+  }
+
+  // ---- template context tree
+  function typeLabel(v) {
+    if (Array.isArray(v)) return `Array(${v.length})`
+    return `{${Object.keys(v).length}}`
+  }
+
+  function leaf(key, v) {
+    const type = v === null ? 'null' : typeof v
+    return h('div', { class: 'leaf' }, key != null ? [h('span', { class: 'k' }, key), ': '] : [], h('span', { class: type }, JSON.stringify(v)))
+  }
+
+  function node(key, v, open) {
+    if (v === null || typeof v !== 'object') return leaf(key, v)
+    const children = h('div', { class: 'children' })
+    let built = false
+    const build = () => {
+      if (built) return
+      built = true
+      const entries = Array.isArray(v) ? v.map((x, i) => [i, x]) : Object.entries(v)
+      children.append(...entries.map(([k, x]) => node(k, x, false)))
+    }
+    const d = h('details', {}, h('summary', {}, h('span', { class: 'k' }, key), ' ', h('span', { class: 'info' }, typeLabel(v))), children)
+    d.addEventListener('toggle', build)
+    if (open) { d.open = true; build() }
+    return d
+  }
+
+  function contextTree(container, context, query) {
+    const q = query.trim().toLowerCase()
+    const keys = Object.keys(context).sort()
+      .filter(k => !q || k.toLowerCase().includes(q) || JSON.stringify(context[k] ?? null).toLowerCase().includes(q))
+    container.replaceChildren(...(keys.length ? keys.map(k => node(k, context[k], false)) : [h('div', { class: 'info' }, 'No matching keys')]))
+  }
+
+  function templateCard(r, open) {
+    const body = h('div', { class: 'template-body' }, h('div', { class: 'info' }, 'Loading…'))
+    const card = h('details', { class: 'template' },
+      h('summary', {},
+        h('span', { class: 'view' }, r.view),
+        h('span', { class: 'muted' }, `${r.keys.length} context keys`),
+        r.dumpId ? h('a', { href: `/context/${r.dumpId}`, target: '_blank', onclick: e => e.stopPropagation() }, 'Raw JSON ↗') : null),
+      body)
+    let loaded = false
+    card.addEventListener('toggle', async () => {
+      if (!card.open || loaded) return
+      loaded = true
+      if (!r.dumpId) { body.replaceChildren(h('div', { class: 'info' }, 'Context dump unavailable')); return }
+      try {
+        if (!contextCache.has(r.dumpId)) contextCache.set(r.dumpId, await (await fetch(`/context/${r.dumpId}`)).json())
+        const context = contextCache.get(r.dumpId)
+        const tree = h('div', { class: 'tree' })
+        const search = h('input', { type: 'search', placeholder: 'Filter keys or values', 'aria-label': 'Filter context' })
+        search.addEventListener('input', () => contextTree(tree, context, search.value))
+        body.replaceChildren(search, tree)
+        contextTree(tree, context, '')
+      } catch (e) {
+        body.replaceChildren(h('div', { class: 'info' }, `Could not load context: ${e.message}`))
+      }
+    })
+    if (open) card.open = true
+    return card
+  }
+
+  // The template section is only rebuilt when its renders change, so expanded trees survive live updates
+  let templatesEl = h('div')
+  function renderTemplates(req) {
+    const sig = `${req.key}:${req.renders.map(r => r.dumpId).join(',')}`
+    if (sig === templatesSig) return templatesEl
+    templatesSig = sig
+    templatesEl = h('div', {}, req.renders.length
+      ? req.renders.map((r, i) => templateCard(r, i === 0))
+      : h('p', { class: 'pending' }, 'No templates rendered.'))
+    return templatesEl
+  }
+
+  function renderDetail() {
+    const detail = $('detail')
+    const req = selectedKey && findRequest(selectedKey)
+    if (!req) {
+      detail.replaceChildren(h('p', { class: 'placeholder' }, state?.history.length ? 'Select a request' : 'Waiting for requests — reload a page in the app'), notesEl())
+      return
+    }
+    const sum = req.calls.reduce((a, x) => a + duration(x), 0)
+    const wall = wallTime(req.calls)
+    const slowest = req.calls.reduce((m, x) => Math.max(m, duration(x)), 0)
+    const isBg = req.key === 'bg'
+    detail.replaceChildren(
+      h('p', { class: 'title' }, isBg ? 'Background calls (not attributed to an incoming request)' : `${req.method} ${req.url}`),
+      h('div', { class: 'stats' },
+        isBg ? null : stat('Status', req.status ?? '…', statusClass(req.status)),
+        isBg ? null : stat('Total', req.end ? fmtMs(duration(req)) : `${fmtMs(duration(req))}…`, req.end ? msClass(duration(req)) : 'pending'),
+        stat('API calls', req.calls.length),
+        stat('Sum of calls', fmtMs(sum)),
+        stat('Wall time in calls', fmtMs(wall)),
+        stat('Slowest call', fmtMs(slowest), msClass(slowest)),
+        stat('Repeated calls', repeats(req.calls).size, repeats(req.calls).size ? 'slow' : ''),
+        isBg ? null : stat('Outside calls', req.end ? fmtMs(Math.max(0, duration(req) - wall)) : '…')),
+      h('h2', {}, 'API calls'),
+      callsTable(req),
+      h('h2', {}, 'Templates'),
+      renderTemplates(req),
+      notesEl())
+  }
+
+  const notesEl = () => h('div', { class: 'notes' }, (state?.notes ?? []).slice(-5).join('\n'))
+
+  function renderConn() {
+    const conn = $('conn')
+    if (!state) return
+    const [cls, text] = { connected: ['ok', `connected to pid ${state.pid}`], waiting: ['wait', 'waiting for the app'], error: ['bad', 'hook failed (see notes)'] }[state.status]
+    conn.className = `conn ${cls}`
+    conn.textContent = text
+  }
+
+  function render() {
+    if ($('follow').checked && state?.history.length && selectedKey !== state.history[0].key) {
+      templatesSig = null
+      selectedKey = state.history[0].key
+    }
+    renderConn()
+    renderList()
+    renderDetail()
+  }
+
+  // ---- wiring
+  const events = new EventSource('/events')
+  events.onmessage = e => { state = JSON.parse(e.data); render() }
+  events.onerror = () => { $('conn').className = 'conn bad'; $('conn').textContent = 'inspector not running' }
+
+  $('filter').addEventListener('input', renderList)
+  $('follow').addEventListener('change', render)
+  $('clear').addEventListener('click', () => fetch('/clear', { method: 'POST' }))
+
+  document.addEventListener('keydown', e => {
+    if (e.target.matches('input')) return
+    const reqs = visibleRequests()
+    const i = reqs.findIndex(r => r.key === selectedKey)
+    if (e.key === 'j' || e.key === 'ArrowDown') { const r = reqs[Math.min(reqs.length - 1, i + 1)]; if (r) select(r.key, true); e.preventDefault() }
+    if (e.key === 'k' || e.key === 'ArrowUp') { const r = reqs[Math.max(0, i - 1)]; if (r) select(r.key, true); e.preventDefault() }
+  })
+
+  // keep in-flight durations ticking
+  setInterval(() => {
+    const req = selectedKey && findRequest(selectedKey)
+    if (req && (!req.end && req.key !== 'bg' || req.calls.some(x => !x.end))) { renderList(); renderDetail() }
+  }, 250)
+</script>
+</body>
+</html>
