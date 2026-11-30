@@ -8,12 +8,13 @@
  *   - every Express res.render() call, with the template context (full context dumped to a JSON file)
  *
  * Nothing is added to the app's code: a small hook is injected at runtime via Runtime.evaluate and reports
- * back through a Runtime binding. It is re-injected automatically when the process restarts.
+ * back through a Runtime binding. It is re-injected automatically when the process restarts; if the process
+ * stops and doesn't come back within a few seconds, the inspector exits too (unless --keep-alive).
  *
  * The same data is served as a live web page on http://127.0.0.1:9300 (see ui.html).
  *
  * Usage: node inspector.mjs [--port 9229] [--host 127.0.0.1] [--ignore '<regex>'] [--dumps <dir>]
- *                           [--web-port 9300] [--web-only]
+ *                           [--web-port 9300] [--web-only] [--keep-alive]
  * Requires Node 22.4+ (global WebSocket, process.getBuiltinModule).
  */
 import fs from 'node:fs'
@@ -30,6 +31,7 @@ const { values: opts } = parseArgs({
     dumps: { type: 'string', default: path.join(path.dirname(fileURLToPath(import.meta.url)), 'dumps') },
     'web-port': { type: 'string', default: '9300' },
     'web-only': { type: 'boolean', default: false },
+    'keep-alive': { type: 'boolean', default: false },
   },
 })
 const tui = !opts['web-only']
@@ -38,6 +40,7 @@ const webUrl = `http://127.0.0.1:${opts['web-port']}`
 const BINDING = '__requestInspectorEmit'
 const MAX_HISTORY = 50
 const MAX_BACKGROUND_CALLS = 200
+const EXIT_GRACE_MS = 10_000 // long enough for a watcher (nodemon, esbuild) to restart the process
 const ignoreRe = new RegExp(opts.ignore)
 const runDumpDir = path.join(opts.dumps, new Date().toISOString().replace(/[:.]/g, '-'))
 
@@ -310,11 +313,15 @@ function handle(m) {
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 async function connectLoop() {
+  let lostAt = null // when the last session ended; null until we've been connected once
   for (;;) {
     try {
       const targets = await (await fetch(`http://${opts.host}:${opts.port}/json/list`)).json()
       const target = targets.find(t => t.webSocketDebuggerUrl)
-      if (target) await session(target.webSocketDebuggerUrl)
+      if (target) {
+        await session(target.webSocketDebuggerUrl)
+        lostAt = Date.now()
+      }
     } catch {
       // process not up yet
     }
@@ -323,6 +330,7 @@ async function connectLoop() {
       pid = null
       changed()
     }
+    if (!opts['keep-alive'] && lostAt && Date.now() - lostAt > EXIT_GRACE_MS) quit()
     await delay(1000)
   }
 }
@@ -344,6 +352,8 @@ function session(url) {
       try {
         await send('Runtime.enable')
         await send('Runtime.addBinding', { name: BINDING })
+        // Without this, an exiting process hangs on "Waiting for the debugger to disconnect..."
+        await send('NodeRuntime.notifyWhenWaitingForDisconnect', { enabled: true }).catch(() => {})
         const installed = await send('Runtime.evaluate', {
           expression: `(${hook})(${JSON.stringify(BINDING)})`,
           returnByValue: true,
@@ -370,6 +380,8 @@ function session(url) {
       } else if (msg.method === 'Runtime.bindingCalled' && msg.params.name === BINDING) {
         handle(JSON.parse(msg.params.payload))
         changed()
+      } else if (msg.method === 'NodeRuntime.waitingForDisconnect') {
+        ws.close()
       }
     }
     ws.onerror = () => {} // onclose follows
